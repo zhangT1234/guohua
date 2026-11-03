@@ -292,59 +292,153 @@ public class UserWechatServiceImpl implements UserWechatService {
     /**
      * 调用 6 系登录接口 /SUP/Login/supLogin。
      * body 为 AES 加密后的登录 JSON（密钥 d(3D0;Iad(3D0;Ia）。
+     * 若返回 msg 中含 sessionID，说明账号已在别处登录，先踢人再重试登录。
      */
     private WechatLoginResult postKernelSession(String userId, String userPwd) throws Exception {
         String base = trimSlash(loginUrl);
+        String encryptedBody = buildSupLoginBody(userId, userPwd);
+
+        try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            WechatLoginResult result = doSupLogin(httpClient, base, encryptedBody);
+            if (result == null || isLoginSuccess(result.getLoginData())) {
+                return result;
+            }
+            JSONObject onlineInfo = parseOnlineUserFromMsg(result.getLoginData());
+            if (onlineInfo == null || StringUtils.isEmpty(onlineInfo.getString("sessionID"))) {
+                log.error("supLogin 登录失败: {}", result.getLoginData());
+                return result;
+            }
+            log.info("检测到账号已在线，准备踢人后重登, userId={}, sessionID={}",
+                    onlineInfo.getString("userId"), onlineInfo.getString("sessionID"));
+            if (!killOnlineUser(httpClient, base, onlineInfo)) {
+                log.error("KillOnlineUser 失败, onlineInfo={}", onlineInfo);
+                return result;
+            }
+            // 踢人成功后重新加密（含新时间戳）再登录
+            return doSupLogin(httpClient, base, buildSupLoginBody(userId, userPwd));
+        }
+    }
+
+    private String buildSupLoginBody(String userId, String userPwd) {
         JSONObject loginPayload = new JSONObject();
         loginPayload.put("tm", System.currentTimeMillis());
         loginPayload.put("userId", userId);
         loginPayload.put("userPwd", userPwd);
         loginPayload.put("dataBase", i8Database);
         loginPayload.put("language", "zh-CN");
-
         AES aes = SecureUtil.aes(SUP_LOGIN_AES_KEY.getBytes(StandardCharsets.UTF_8));
-        String encryptedBody = aes.encryptHex(loginPayload.toJSONString());
+        return aes.encryptHex(loginPayload.toJSONString());
+    }
+
+    private WechatLoginResult doSupLogin(CloseableHttpClient httpClient, String base, String encryptedBody)
+            throws Exception {
         String url = base + "/SUP/Login/supLogin?body="
                 + URLEncoder.encode(encryptedBody, StandardCharsets.UTF_8.name());
-
-        try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
-            HttpGet httpGet = new HttpGet(url);
-            httpGet.setHeader("Accept", "*/*");
-            httpGet.setHeader("Authorization", KERNEL_SESSION_AUTH);
-            httpGet.setHeader("AppAttribute", APP_ATTRIBUTE);
-            httpGet.setHeader("Origin", base);
-            httpGet.setHeader("Referer", base + "/");
-            try (CloseableHttpResponse response = httpClient.execute(httpGet)) {
-                String body = EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8);
-                JSONObject loginData = JSONObject.parseObject(body);
-                if (loginData == null) {
-                    log.error("supLogin 返回为空, body={}", body);
-                    return null;
-                }
-                if (!isLoginSuccess(loginData)) {
-                    log.error("supLogin 登录失败: {}", body);
-                    return WechatLoginResult.builder().loginData(loginData).build();
-                }
-                List<WechatLoginResult.CookieItem> cookies = parseSetCookies(response.getHeaders("Set-Cookie"));
-                return WechatLoginResult.builder()
-                        .loginData(loginData)
-                        .cookies(cookies)
-                        .build();
+        HttpGet httpGet = new HttpGet(url);
+        applyLoginHeaders(httpGet, base);
+        try (CloseableHttpResponse response = httpClient.execute(httpGet)) {
+            String body = EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8);
+            JSONObject loginData = JSONObject.parseObject(body);
+            if (loginData == null) {
+                log.error("supLogin 返回为空, body={}", body);
+                return null;
             }
+            if (!isLoginSuccess(loginData)) {
+                return WechatLoginResult.builder().loginData(loginData).build();
+            }
+            List<WechatLoginResult.CookieItem> cookies = parseSetCookies(response.getHeaders("Set-Cookie"));
+            return WechatLoginResult.builder()
+                    .loginData(loginData)
+                    .cookies(cookies)
+                    .build();
         }
     }
 
-    private boolean isLoginSuccess(JSONObject loginData) {
+    /**
+     * 从 supLogin 失败响应的 msg 中解析在线会话信息。
+     * msg 示例：{"message":"...","ipAddress":"...","sessionID":"...","userId":"...","uCode":"..."}
+     */
+    private JSONObject parseOnlineUserFromMsg(JSONObject loginData) {
         if (loginData == null) {
+            return null;
+        }
+        String msg = loginData.getString("msg");
+        if (StringUtils.isEmpty(msg)) {
+            return null;
+        }
+        try {
+            JSONObject onlineInfo = JSONObject.parseObject(msg);
+            if (onlineInfo == null || StringUtils.isEmpty(onlineInfo.getString("sessionID"))) {
+                return null;
+            }
+            return onlineInfo;
+        } catch (Exception e) {
+            log.warn("解析 supLogin msg 失败, msg={}", msg);
+            return null;
+        }
+    }
+
+    /**
+     * 调用 /SUP/Login/KillOnlineUser 踢掉已在线用户。
+     * 参数：ipAddress、sessionID、userId、account（取自 uCode）。
+     */
+    private boolean killOnlineUser(CloseableHttpClient httpClient, String base, JSONObject onlineInfo)
+            throws Exception {
+        String ipAddress = onlineInfo.getString("ipAddress");
+        String sessionID = onlineInfo.getString("sessionID");
+        String killUserId = onlineInfo.getString("userId");
+        String account = onlineInfo.getString("uCode");
+        if (StringUtils.isEmpty(sessionID) || StringUtils.isEmpty(killUserId) || StringUtils.isEmpty(account)) {
+            log.error("KillOnlineUser 参数不完整, onlineInfo={}", onlineInfo);
             return false;
         }
-        if ("Success".equalsIgnoreCase(loginData.getString("status"))) {
+        StringBuilder url = new StringBuilder(base).append("/SUP/Login/KillOnlineUser?")
+                .append("ipAddress=").append(URLEncoder.encode(nullToEmpty(ipAddress), StandardCharsets.UTF_8.name()))
+                .append("&sessionID=").append(URLEncoder.encode(sessionID, StandardCharsets.UTF_8.name()))
+                .append("&userId=").append(URLEncoder.encode(killUserId, StandardCharsets.UTF_8.name()))
+                .append("&account=").append(URLEncoder.encode(account, StandardCharsets.UTF_8.name()));
+        HttpGet httpGet = new HttpGet(url.toString());
+        applyLoginHeaders(httpGet, base);
+        try (CloseableHttpResponse response = httpClient.execute(httpGet)) {
+            String body = EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8);
+            log.info("KillOnlineUser 响应: {}", body);
+            JSONObject result = JSONObject.parseObject(body);
+            if (result == null) {
+                // 无 JSON 体时按 HTTP 状态判断
+                int status = response.getStatusLine().getStatusCode();
+                return status >= 200 && status < 300;
+            }
+            return isApiSuccess(result);
+        }
+    }
+
+    private void applyLoginHeaders(HttpGet httpGet, String base) {
+        httpGet.setHeader("Accept", "*/*");
+        httpGet.setHeader("Authorization", KERNEL_SESSION_AUTH);
+        httpGet.setHeader("AppAttribute", APP_ATTRIBUTE);
+        httpGet.setHeader("Origin", base);
+        httpGet.setHeader("Referer", base + "/");
+    }
+
+    private String nullToEmpty(String value) {
+        return value == null ? "" : value;
+    }
+
+    private boolean isLoginSuccess(JSONObject loginData) {
+        return isApiSuccess(loginData);
+    }
+
+    private boolean isApiSuccess(JSONObject data) {
+        if (data == null) {
+            return false;
+        }
+        if ("Success".equalsIgnoreCase(data.getString("status"))) {
             return true;
         }
-        if (loginData.getBooleanValue("Success")) {
+        if (data.getBooleanValue("Success") || data.getBooleanValue("success")) {
             return true;
         }
-        return "success".equalsIgnoreCase(loginData.getString("Status"));
+        return "success".equalsIgnoreCase(data.getString("Status"));
     }
 
     private List<WechatLoginResult.CookieItem> parseSetCookies(Header[] setCookieHeaders) {
