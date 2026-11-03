@@ -2,27 +2,26 @@ package com.newgrand.service.impl;
 
 import cn.hutool.core.util.XmlUtil;
 import cn.hutool.crypto.SecureUtil;
+import cn.hutool.crypto.symmetric.AES;
 import com.alibaba.fastjson.JSONObject;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.StringUtils;
+import com.newgrand.domain.model.Fg3User;
 import com.newgrand.domain.model.UserWechat;
 import com.newgrand.domain.model.WechatLoginResult;
+import com.newgrand.mapper.Fg3UserMapper;
 import com.newgrand.mapper.UserWechatMapper;
 import com.newgrand.service.UserWechatService;
 import com.newgrand.utils.CacheInfo;
 import com.newgrand.utils.CacheUtil;
 import com.newgrand.utils.HttpUtils;
-import com.newgrand.utils.NGEncodeUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.http.Header;
 import org.apache.http.HttpResponse;
-import org.apache.http.NameValuePair;
-import org.apache.http.client.entity.UrlEncodedFormEntity;
 import org.apache.http.client.methods.CloseableHttpResponse;
-import org.apache.http.client.methods.HttpPost;
+import org.apache.http.client.methods.HttpGet;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
-import org.apache.http.message.BasicNameValuePair;
 import org.apache.http.util.EntityUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -64,15 +63,20 @@ public class UserWechatServiceImpl implements UserWechatService {
     @Value("${i8.database}")
     private String i8Database;
 
-    @Value("${i8.esn:760833}")
-    private String i8Esn;
+    /** 6系 supLogin AES 密钥 */
+    private static final String SUP_LOGIN_AES_KEY = "d(3D0;Iad(3D0;Ia";
 
-    /** H5 kernelsession 固定 Authorization */
+    /** H5 登录固定 Authorization */
     private static final String KERNEL_SESSION_AUTH =
             "ngTokenKey$NEWGRAND-WEB$1787918668$761f13a7-53b9-47e1-88c1-67bfa4472040$ja";
 
+    private static final String APP_ATTRIBUTE = "i8&6.5";
+
     @Autowired
     private UserWechatMapper userWechatMapper;
+
+    @Autowired
+    private Fg3UserMapper fg3UserMapper;
 
     @Autowired
     private WorkFlowService workFlowService;
@@ -254,17 +258,13 @@ public class UserWechatServiceImpl implements UserWechatService {
         }
         String loginId = userWechat.getUsername();
         try {
-            // loginid / ucode 均为 DES(ECB/PKCS7) 加密后的 hex，密钥 d(3D0;Ia
-            String encryptedLoginId = NGEncodeUtil.desEncryptToHexString(loginId);
-            String encryptedUcode = NGEncodeUtil.desEncryptToHexString(i8Database);
-
-            List<NameValuePair> form = new ArrayList<>();
-            form.add(new BasicNameValuePair("esn", i8Esn));
-            form.add(new BasicNameValuePair("loginid", encryptedLoginId));
-            form.add(new BasicNameValuePair("ucode", encryptedUcode));
-            form.add(new BasicNameValuePair("isapp", "0"));
-
-            return postKernelSession(form);
+            Fg3User fg3User = fg3UserMapper.selectOne(
+                    new QueryWrapper<Fg3User>().eq("userno", loginId));
+            if (fg3User == null || StringUtils.isEmpty(fg3User.getPwd())) {
+                log.error("未找到用户密码, loginId={}", loginId);
+                return null;
+            }
+            return postKernelSession(loginId, fg3User.getPwd());
         } catch (Exception e) {
             log.error("微信扫码登录失败, sceneStr={}, loginId={}", sceneStr, loginId, e);
             return null;
@@ -289,26 +289,40 @@ public class UserWechatServiceImpl implements UserWechatService {
         return true;
     }
 
-    private WechatLoginResult postKernelSession(List<NameValuePair> form) throws Exception {
+    /**
+     * 调用 6 系登录接口 /SUP/Login/supLogin。
+     * body 为 AES 加密后的登录 JSON（密钥 d(3D0;Iad(3D0;Ia）。
+     */
+    private WechatLoginResult postKernelSession(String userId, String userPwd) throws Exception {
         String base = trimSlash(loginUrl);
-        String url = base + "/rest/api/kernelsession";
+        JSONObject loginPayload = new JSONObject();
+        loginPayload.put("tm", System.currentTimeMillis());
+        loginPayload.put("userId", userId);
+        loginPayload.put("userPwd", userPwd);
+        loginPayload.put("dataBase", i8Database);
+        loginPayload.put("language", "zh-CN");
+
+        AES aes = SecureUtil.aes(SUP_LOGIN_AES_KEY.getBytes(StandardCharsets.UTF_8));
+        String encryptedBody = aes.encryptHex(loginPayload.toJSONString());
+        String url = base + "/SUP/Login/supLogin?body="
+                + URLEncoder.encode(encryptedBody, StandardCharsets.UTF_8.name());
+
         try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
-            HttpPost httpPost = new HttpPost(url);
-            httpPost.setEntity(new UrlEncodedFormEntity(form, StandardCharsets.UTF_8));
-            httpPost.setHeader("Content-Type", "application/x-www-form-urlencoded");
-            httpPost.setHeader("Accept", "*/*");
-            httpPost.setHeader("Authorization", KERNEL_SESSION_AUTH);
-            httpPost.setHeader("Origin", base);
-            httpPost.setHeader("Referer", base + "/");
-            try (CloseableHttpResponse response = httpClient.execute(httpPost)) {
+            HttpGet httpGet = new HttpGet(url);
+            httpGet.setHeader("Accept", "*/*");
+            httpGet.setHeader("Authorization", KERNEL_SESSION_AUTH);
+            httpGet.setHeader("AppAttribute", APP_ATTRIBUTE);
+            httpGet.setHeader("Origin", base);
+            httpGet.setHeader("Referer", base + "/");
+            try (CloseableHttpResponse response = httpClient.execute(httpGet)) {
                 String body = EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8);
                 JSONObject loginData = JSONObject.parseObject(body);
                 if (loginData == null) {
-                    log.error("kernelsession 返回为空, body={}", body);
+                    log.error("supLogin 返回为空, body={}", body);
                     return null;
                 }
                 if (!isLoginSuccess(loginData)) {
-                    log.error("kernelsession 登录失败: {}", body);
+                    log.error("supLogin 登录失败: {}", body);
                     return WechatLoginResult.builder().loginData(loginData).build();
                 }
                 List<WechatLoginResult.CookieItem> cookies = parseSetCookies(response.getHeaders("Set-Cookie"));
