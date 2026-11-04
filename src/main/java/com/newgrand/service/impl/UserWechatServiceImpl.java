@@ -18,10 +18,15 @@ import com.newgrand.utils.HttpUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.http.Header;
 import org.apache.http.HttpResponse;
+import org.apache.http.NameValuePair;
+import org.apache.http.client.entity.UrlEncodedFormEntity;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
+import org.apache.http.client.methods.HttpPost;
+import org.apache.http.client.methods.HttpRequestBase;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
+import org.apache.http.message.BasicNameValuePair;
 import org.apache.http.util.EntityUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -250,6 +255,9 @@ public class UserWechatServiceImpl implements UserWechatService {
             log.info("扫码缓存不存在或已过期, sceneStr={}", sceneStr);
             return null;
         }
+        // 消费扫码缓存，避免前端轮询重复触发登录
+        CacheUtil.remove(QR_SCAN_CACHE_PREFIX + sceneStr);
+        CacheUtil.remove(QR_SCENE_CACHE_PREFIX + sceneStr);
         String openid = scanCache.getInfo();
         UserWechat userWechat = getByOpenid(openid);
         if (userWechat == null || StringUtils.isEmpty(userWechat.getUsername())) {
@@ -326,17 +334,22 @@ public class UserWechatServiceImpl implements UserWechatService {
         loginPayload.put("userPwd", userPwd);
         loginPayload.put("dataBase", i8Database);
         loginPayload.put("language", "zh-CN");
+        String plainBody = loginPayload.toJSONString();
         AES aes = SecureUtil.aes(SUP_LOGIN_AES_KEY.getBytes(StandardCharsets.UTF_8));
-        return aes.encryptHex(loginPayload.toJSONString());
+        String encryptedBody = aes.encryptHex(plainBody);
+        log.info("supLogin 加密前: {}", plainBody);
+        log.info("supLogin 加密后: {}", encryptedBody);
+        return encryptedBody;
     }
 
     private WechatLoginResult doSupLogin(CloseableHttpClient httpClient, String base, String encryptedBody)
             throws Exception {
-        String url = base + "/SUP/Login/supLogin?body="
-                + URLEncoder.encode(encryptedBody, StandardCharsets.UTF_8.name());
-        HttpGet httpGet = new HttpGet(url);
-        applyLoginHeaders(httpGet, base);
-        try (CloseableHttpResponse response = httpClient.execute(httpGet)) {
+        HttpPost httpPost = new HttpPost(base + "/SUP/Login/supLogin");
+        applyLoginHeaders(httpPost, base);
+        List<NameValuePair> form = new ArrayList<>();
+        form.add(new BasicNameValuePair("body", encryptedBody));
+        httpPost.setEntity(new UrlEncodedFormEntity(form, StandardCharsets.UTF_8));
+        try (CloseableHttpResponse response = httpClient.execute(httpPost)) {
             String body = EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8);
             JSONObject loginData = JSONObject.parseObject(body);
             if (loginData == null) {
@@ -412,12 +425,12 @@ public class UserWechatServiceImpl implements UserWechatService {
         }
     }
 
-    private void applyLoginHeaders(HttpGet httpGet, String base) {
-        httpGet.setHeader("Accept", "*/*");
-        httpGet.setHeader("Authorization", KERNEL_SESSION_AUTH);
-        httpGet.setHeader("AppAttribute", APP_ATTRIBUTE);
-        httpGet.setHeader("Origin", base);
-        httpGet.setHeader("Referer", base + "/");
+    private void applyLoginHeaders(HttpRequestBase request, String base) {
+        request.setHeader("Accept", "*/*");
+        request.setHeader("Authorization", KERNEL_SESSION_AUTH);
+        request.setHeader("AppAttribute", APP_ATTRIBUTE);
+        request.setHeader("Origin", base);
+        request.setHeader("Referer", base + "/");
     }
 
     private String nullToEmpty(String value) {
