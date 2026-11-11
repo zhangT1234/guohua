@@ -63,7 +63,7 @@ public class UserWechatController {
         return I8ResultUtil.success("获取成功", data);
     }
 
-    @ApiOperation(value = "微信扫码登录", notes = "根据sceneStr取扫码openid与绑定用户，调用/SUP/Login/supLogin登录并回写Cookie")
+    @ApiOperation(value = "微信扫码登录", notes = "根据sceneStr取扫码openid与绑定用户，调用/rest/api/kernelsession登录并回写Cookie")
     @RequestMapping(value = "/loginBySceneStr", method = RequestMethod.GET)
     public Object loginBySceneStr(
             @ApiParam(value = "二维码场景值", required = true) @RequestParam("sceneStr") String sceneStr,
