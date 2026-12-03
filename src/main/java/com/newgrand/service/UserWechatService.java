@@ -44,7 +44,7 @@ public interface UserWechatService {
     void handleEventPush(String xml);
 
     /**
-     * 根据 sceneStr 从扫码缓存取 openid，再查绑定用户并调用 kernelSessionNew 登录
+     * 根据 sceneStr 从扫码缓存取 openid，再查绑定用户并调用 /SUP/Login/supLogin 登录
      *
      * @param sceneStr 二维码场景值
      * @return 登录结果及需回写的 Cookie；失败返回 null

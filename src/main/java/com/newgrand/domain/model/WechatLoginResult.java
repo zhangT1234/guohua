@@ -18,7 +18,7 @@ import java.util.List;
 @AllArgsConstructor
 public class WechatLoginResult {
 
-    /** kernelSessionNew 返回的 JSON */
+    /** supLogin 返回的 JSON */
     private JSONObject loginData;
 
     /** 需设置到浏览器的 cookie：name=value */
@@ -32,7 +32,7 @@ public class WechatLoginResult {
         if ("Success".equalsIgnoreCase(loginData.getString("status"))) {
             return true;
         }
-        if (loginData.getBooleanValue("Success")) {
+        if (loginData.getBooleanValue("Success") || loginData.getBooleanValue("success")) {
             return true;
         }
         return "success".equalsIgnoreCase(loginData.getString("Status"));
