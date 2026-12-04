@@ -97,6 +97,8 @@ bip:
 yzy:
   enabled: false
   gateway-base-url:
+  paas-id:
+  paas-token:
   corpid:
   corpsecret:
   agentid:

@@ -29,4 +29,10 @@ public class YzyProperties {
 
     /** 文本卡片按钮文字，默认「办理」，不超过 4 个字 */
     private String textCardBtnTxt = "办理";
+
+    /** 智能总线 API 网关调用方 PaaSID（x-tif-paasid） */
+    private String paasId = "";
+
+    /** 智能总线 API 网关 PaaSToken，用于 x-tif-signature */
+    private String paasToken = "";
 }

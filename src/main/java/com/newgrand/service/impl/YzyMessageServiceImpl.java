@@ -7,6 +7,7 @@ import com.newgrand.service.YzyMessageService;
 import com.newgrand.utils.CacheInfo;
 import com.newgrand.utils.CacheUtil;
 import com.newgrand.utils.HttpUtils;
+import com.newgrand.utils.YzyApiGatewaySignUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.http.HttpResponse;
 import org.apache.http.util.EntityUtils;
@@ -46,12 +47,13 @@ public class YzyMessageServiceImpl implements YzyMessageService {
         if (!isTokenConfigured()) {
             throw new IllegalStateException("粤政易 corpid/corpsecret/gatewayBaseUrl 未配置完整");
         }
-        Map<String, String> headers = new HashMap<>();
+        Map<String, String> headers = createSignedHeaders();
         Map<String, String> querys = new HashMap<>();
         querys.put("corpid", yzyProperties.getCorpid());
         querys.put("corpsecret", yzyProperties.getCorpsecret());
         String gateway = trimBaseUrl(yzyProperties.getGatewayBaseUrl());
-        log.info("粤政易 gettoken 请求 gateway={}, path={}, corpid={}", gateway, GET_TOKEN_PATH, yzyProperties.getCorpid());
+        log.info("粤政易 gettoken 请求 gateway={}, path={}, corpid={}, gatewayHeaders={}",
+                gateway, GET_TOKEN_PATH, yzyProperties.getCorpid(), summarizeGatewayHeaders(headers));
         HttpResponse response = HttpUtils.doGet(gateway, GET_TOKEN_PATH, headers, querys);
         String body = EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8);
         log.info("粤政易 gettoken 响应: {}", body);
@@ -105,15 +107,15 @@ public class YzyMessageServiceImpl implements YzyMessageService {
         body.put("agentid", yzyProperties.getAgentid());
         body.put("textcard", textcard);
 
-        Map<String, String> headers = new HashMap<>();
+        Map<String, String> headers = createSignedHeaders();
         headers.put("Content-Type", "application/json;charset=UTF-8");
         Map<String, String> querys = new HashMap<>();
         querys.put("access_token", accessToken);
         String gateway = trimBaseUrl(yzyProperties.getGatewayBaseUrl());
         String bodyJson = body.toJSONString();
         log.info(
-                "粤政易 message/send 完整入参 gateway={}, path={}, query=access_token={}, headers={}, body={}",
-                gateway, MESSAGE_SEND_PATH, accessToken, headers, bodyJson);
+                "粤政易 message/send 完整入参 gateway={}, path={}, query=access_token={}, gatewayHeaders={}, body={}",
+                gateway, MESSAGE_SEND_PATH, accessToken, summarizeGatewayHeaders(headers), bodyJson);
 
         HttpResponse response = HttpUtils.doPost(
                 gateway,
@@ -158,13 +160,13 @@ public class YzyMessageServiceImpl implements YzyMessageService {
 
     private String doGetUserIdByCode(String code, boolean retried) throws Exception {
         String accessToken = getAccessToken();
-        Map<String, String> headers = new HashMap<>();
+        Map<String, String> headers = createSignedHeaders();
         Map<String, String> querys = new HashMap<>();
         querys.put("access_token", accessToken);
         querys.put("code", code);
         String gateway = trimBaseUrl(yzyProperties.getGatewayBaseUrl());
-        log.info("粤政易 getuserinfo 请求 gateway={}, path={}, access_token={}, code={}",
-                gateway, GET_USER_INFO_PATH, accessToken, code);
+        log.info("粤政易 getuserinfo 请求 gateway={}, path={}, access_token={}, code={}, gatewayHeaders={}",
+                gateway, GET_USER_INFO_PATH, accessToken, code, summarizeGatewayHeaders(headers));
         HttpResponse response = HttpUtils.doGet(gateway, GET_USER_INFO_PATH, headers, querys);
         String respBody = EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8);
         log.info("粤政易 getuserinfo 响应: {}", respBody);
@@ -190,6 +192,34 @@ public class YzyMessageServiceImpl implements YzyMessageService {
         }
         log.info("粤政易 getuserinfo 解析 userid={}", userId);
         return userId;
+    }
+
+    private Map<String, String> createSignedHeaders() {
+        Map<String, String> headers = new HashMap<>();
+        if (isGatewaySignConfigured()) {
+            YzyApiGatewaySignUtil.applySignHeaders(
+                    headers, yzyProperties.getPaasId(), yzyProperties.getPaasToken());
+        }
+        return headers;
+    }
+
+    private boolean isGatewaySignConfigured() {
+        return StringUtils.isNotEmpty(yzyProperties.getPaasId())
+                && StringUtils.isNotEmpty(yzyProperties.getPaasToken());
+    }
+
+    private static Map<String, String> summarizeGatewayHeaders(Map<String, String> headers) {
+        Map<String, String> summary = new HashMap<>();
+        if (headers == null) {
+            return summary;
+        }
+        if (headers.containsKey(YzyApiGatewaySignUtil.HEADER_PAASID)) {
+            summary.put(YzyApiGatewaySignUtil.HEADER_PAASID, headers.get(YzyApiGatewaySignUtil.HEADER_PAASID));
+            summary.put(YzyApiGatewaySignUtil.HEADER_TIMESTAMP, headers.get(YzyApiGatewaySignUtil.HEADER_TIMESTAMP));
+            summary.put(YzyApiGatewaySignUtil.HEADER_NONCE, headers.get(YzyApiGatewaySignUtil.HEADER_NONCE));
+            summary.put(YzyApiGatewaySignUtil.HEADER_SIGNATURE, headers.get(YzyApiGatewaySignUtil.HEADER_SIGNATURE));
+        }
+        return summary;
     }
 
     private static String trimBaseUrl(String baseUrl) {

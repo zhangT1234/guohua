@@ -99,9 +99,11 @@ bip:
   url: https://bip.zfkg.com
 
 yzy:
-  enabled: false
+  enabled: true
   gateway-base-url: https://xtbg.digitalgd.com.cn
-  corpid:
-  corpsecret:
-  agentid:
+  paas-id: yzy_demo
+  paas-token: WjKat55cv6PrJtpCHld0trrHsv1mbCqL
+  corpid: wld341060039
+  corpsecret: R0rvTeJv053ivFia56IasnAlZ5UYYN695HBoRclkBIY
+  agentid: 1004525
   text-card-btn-txt: 办理
