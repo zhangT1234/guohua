@@ -97,3 +97,11 @@ i6p:
 
 bip:
   url: https://bip.zfkg.com
+
+yzy:
+  enabled: false
+  gateway-base-url: https://xtbg.digitalgd.com.cn
+  corpid:
+  corpsecret:
+  agentid:
+  text-card-btn-txt: 办理

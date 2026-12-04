@@ -88,6 +88,15 @@ TZ: Asia/Shanghai
 wechat:
   token: yuanzang
 
+# 粤政易文本卡片（3.1.1 gettoken + 3.1.6 message/send textcard）
+yzy:
+  enabled: false
+  gateway-base-url:
+  corpid:
+  corpsecret:
+  agentid:
+  text-card-btn-txt: 办理
+
 #mybatis-plus
 mybatis-plus:
   #mapper 路径

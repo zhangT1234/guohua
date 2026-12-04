@@ -94,3 +94,10 @@ i6p:
 bip:
   url: https://bip.zfkg.com
 
+yzy:
+  enabled: false
+  gateway-base-url:
+  corpid:
+  corpsecret:
+  agentid:
+

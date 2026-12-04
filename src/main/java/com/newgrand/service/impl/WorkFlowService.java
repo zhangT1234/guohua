@@ -8,12 +8,15 @@ import com.baomidou.mybatisplus.core.toolkit.StringUtils;
 import com.newgrand.domain.model.Fg3User;
 import com.newgrand.domain.model.I8ReturnModel;
 import com.newgrand.domain.model.UserWechat;
+import com.newgrand.config.YzyProperties;
+import com.newgrand.domain.model.LinzhiRybdD1;
 import com.newgrand.mapper.Fg3UserMapper;
+import com.newgrand.mapper.LinzhiRybdD1Mapper;
 import com.newgrand.mapper.UserWechatMapper;
+import com.newgrand.service.YzyMessageService;
 import com.newgrand.utils.CacheInfo;
 import com.newgrand.utils.CacheUtil;
 import com.newgrand.utils.HttpUtils;
-import com.newgrand.utils.i8util.HttpHelper;
 import com.newgrand.utils.i8util.StringHelper;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.http.HttpResponse;
@@ -28,12 +31,15 @@ import org.springframework.web.client.RestTemplate;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.text.SimpleDateFormat;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * @Author: zhanglixin
@@ -52,6 +58,11 @@ public class WorkFlowService {
     private static final String TEMPLATE_ID = "8qei9c1-onqk4REhVIeATldDdRqE_KlRU_p2wbqgnJo";
     public static final String GRANT_TYPE = "authorization_code";
 
+    /** 需推送粤政易文本卡片的 i8 业务类型（anbi.Bizid） */
+    private static final Set<String> YZY_PUSH_BIZ_IDS = new HashSet<>(Arrays.asList(
+            "WM3DOCDISPATCH",
+            "WM3DOCRECEIPT"));
+
     @Value("${i8.databaseName}")
     private String i8DbName;
 
@@ -65,7 +76,16 @@ public class WorkFlowService {
     private UserWechatMapper userWechatMapper;
 
     @Autowired
+    private LinzhiRybdD1Mapper linzhiRybdD1Mapper;
+
+    @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private YzyProperties yzyProperties;
+
+    @Autowired
+    private YzyMessageService yzyMessageService;
 
     public I8ReturnModel Send(String jsonStr) throws Exception {
         log.info("待办任务：" + jsonStr);
@@ -84,7 +104,7 @@ public class WorkFlowService {
                 if ("addNew".equals(status)) {
                     //新增待办
                     List<Map<String, Object>> wfInfo = jdbcTemplate.queryForList(
-                            "SELECT p.id_ insid,t.NAME_ as nodename,t.START_TIME_ receivedatetime,p.START_TIME_ createdatetime," +
+                            "SELECT p.id_ insid,t.NAME_ as nodename,t.START_TIME_ receivedatetime,p.START_TIME_ createdatetime,anbi.Bizid as bizid," +
                                     "u1.phid as creatorphid,u1.userno startuserno,pd.NAME_ pdname,p.BUSINESS_KEY_ keyname,anbi.bizname as workflowname " +
                                     "FROM ACT_HI_TASKINST t " +
                                     "JOIN ACT_HI_PROCINST p ON t.PROC_INST_ID_ =p.ID_ " +
@@ -103,16 +123,18 @@ public class WorkFlowService {
                         String creatorphid = StringHelper.nullToEmpty(workFlow.get("creatorphid"));//创建人phid
                         Fg3User creatorInfo = fg3UserMapper.selectById(creatorphid);
 
-                        if(title.length() >= 19) {
-                            title = title.substring(0, 19);
+                        String titleForWechat = title;
+                        if (titleForWechat.length() >= 19) {
+                            titleForWechat = titleForWechat.substring(0, 19);
                         }
-                        String username = creatorInfo.getUsername();
-                        if(username.length() >= 19) {
+                        String username = creatorInfo != null ? creatorInfo.getUsername() : "";
+                        if (username.length() >= 19) {
                             username = username.substring(0, 19);
                         }
-                        if(createdatetime.length() >= 19) {
+                        if (createdatetime.length() >= 19) {
                             createdatetime = createdatetime.substring(0, 19);
                         }
+                        boolean pushYzy = shouldPushYzyTextCard(workFlow);
                         for (int m = 0; m < userCount; m++) {
                             String userid = usersJA.getString(m);//接收人phid
                             Fg3User receiverInfo = fg3UserMapper.selectById(userid);
@@ -120,30 +142,26 @@ public class WorkFlowService {
                                 continue;
                             }
                             String receiver = receiverInfo.getUserno();
+                            String url = buildTaskOpenUrl(receiver, insid, taskid);
                             UserWechat userWechat = userWechatMapper.selectOne(
                                     new QueryWrapper<UserWechat>().eq("username", receiver));
-                            if (userWechat == null || StringUtils.isEmpty(userWechat.getOpenid())) {
+                            if (userWechat != null && StringUtils.isNotEmpty(userWechat.getOpenid())) {
+                                JSONObject bodyJSON = new JSONObject();
+                                JSONObject dataJSON = new JSONObject();
+                                bodyJSON.put("touser", userWechat.getOpenid());
+                                bodyJSON.put("template_id", TEMPLATE_ID);
+                                dataJSON.put("thing15", JSONObject.parseObject("{\"value\":\"" + titleForWechat + "\",\"color\":\"#173177\"}"));
+                                dataJSON.put("thing23", JSONObject.parseObject("{\"value\":\"" + username + "\",\"color\":\"#173177\"}"));
+                                dataJSON.put("time32", JSONObject.parseObject("{\"value\":\"" + createdatetime + "\",\"color\":\"#173177\"}"));
+                                bodyJSON.put("url", url);
+                                bodyJSON.put("data", dataJSON);
+                                sendMsg(bodyJSON);
+                            } else {
                                 log.info("未绑定openid, receiver=" + receiver);
-                                continue;
                             }
-                            //组装app链接地址
-                            JSONObject pushdata = new JSONObject();
-                            JSONObject pushdatadata = new JSONObject();
-                            pushdatadata.put("piid", insid);
-                            pushdatadata.put("taskinstid", taskid);
-                            pushdata.put("data", pushdatadata);
-                            String pushdd = URLEncoder.encode(pushdata.toJSONString(), "UTF-8");
-                            String url = i8App + "&module=MEA&userName=" + receiver + "&accountNo=" + i8DbName.replace("ng", "") + "&pushdata=" + pushdd;
-                            JSONObject bodyJSON = new JSONObject();
-                            JSONObject dataJSON = new JSONObject();
-                            bodyJSON.put("touser", userWechat.getOpenid());
-                            bodyJSON.put("template_id", TEMPLATE_ID);
-                            dataJSON.put("thing15", JSONObject.parseObject("{\"value\":\"" + title + "\",\"color\":\"#173177\"}"));
-                            dataJSON.put("thing23", JSONObject.parseObject("{\"value\":\"" + username + "\",\"color\":\"#173177\"}"));
-                            dataJSON.put("time32", JSONObject.parseObject("{\"value\":\"" + createdatetime + "\",\"color\":\"#173177\"}"));
-                            bodyJSON.put("url", url);
-                            bodyJSON.put("data", dataJSON);
-                            sendMsg(bodyJSON);
+                            if (pushYzy) {
+                                pushYzyTextCard(userid, receiver, wf.getString("title"), username, createdatetime, url);
+                            }
                         }
                     }
                 }
@@ -154,6 +172,82 @@ public class WorkFlowService {
             rv.setMessage("接口出现异常:" + ex.getMessage());
         }
         return rv;
+    }
+
+    private String buildTaskOpenUrl(String receiverUserno, String insid, String taskid) throws Exception {
+        JSONObject pushdata = new JSONObject();
+        JSONObject pushdatadata = new JSONObject();
+        pushdatadata.put("piid", insid);
+        pushdatadata.put("taskinstid", taskid);
+        pushdata.put("data", pushdatadata);
+        String pushdd = URLEncoder.encode(pushdata.toJSONString(), StandardCharsets.UTF_8.name());
+        return i8App + "&module=MEA&userName=" + receiverUserno
+                + "&accountNo=" + i8DbName.replace("ng", "")
+                + "&pushdata=" + pushdd;
+    }
+
+    /**
+     * 是否推送粤政易文本卡片：anbi.Bizid 为 WM3DOCDISPATCH / WM3DOCRECEIPT。
+     */
+    private boolean shouldPushYzyTextCard(Map<String, Object> workFlow) {
+        if (!yzyProperties.isEnabled() || !yzyMessageService.isConfigured()) {
+            return false;
+        }
+        String bizid = resolveWorkflowBizid(workFlow);
+        boolean push = YZY_PUSH_BIZ_IDS.contains(bizid.toUpperCase(Locale.ROOT));
+        log.info("粤政易推送单据判断, bizid={}, push={}", bizid, push);
+        return push;
+    }
+
+    private String resolveWorkflowBizid(Map<String, Object> workFlow) {
+        if (workFlow == null) {
+            return "";
+        }
+        Object val = workFlow.get("bizid");
+        if (val == null) {
+            val = workFlow.get("Bizid");
+        }
+        if (val == null) {
+            val = workFlow.get("BIZID");
+        }
+        return StringHelper.nullToEmpty(val).trim();
+    }
+
+    private void pushYzyTextCard(String operatorPhid, String receiverUserno, String rawTitle, String creatorName,
+                                 String createdatetime, String url) {
+        LinzhiRybdD1 binding = linzhiRybdD1Mapper.selectOne(
+                new QueryWrapper<LinzhiRybdD1>().eq("xm", operatorPhid));
+        if (binding == null || StringUtils.isEmpty(binding.getYzy())) {
+            log.info("linzhi_rybd_d1 未找到粤政易用户, xm(phid)={}, userno={}", operatorPhid, receiverUserno);
+            return;
+        }
+        String touser = binding.getYzy();
+        log.info("linzhi_rybd_d1 解析 touser, xm={}, userno={}, yzy={}", operatorPhid, receiverUserno, touser);
+        String cardTitle = truncateUtf8(rawTitle, 128);
+        String description = "<div class=\"normal\">" + truncateUtf8(rawTitle, 200) + "</div>"
+                + "<div class=\"gray\">发起人：" + truncateUtf8(creatorName, 64) + "</div>"
+                + "<div class=\"gray\">" + createdatetime + "</div>";
+        description = truncateUtf8(description, 512);
+        try {
+            yzyMessageService.sendTextCard(touser, cardTitle, description, url);
+        } catch (Exception e) {
+            log.error("粤政易文本卡片推送失败, xm={}, userno={}, yzy={}", operatorPhid, receiverUserno, touser, e);
+        }
+    }
+
+    private static String truncateUtf8(String text, int maxBytes) {
+        if (text == null) {
+            return "";
+        }
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length <= maxBytes) {
+            return text;
+        }
+        int len = text.length();
+        while (len > 0 && text.substring(0, len).getBytes(StandardCharsets.UTF_8).length > maxBytes) {
+            len--;
+        }
+        return text.substring(0, len);
     }
 
     public String getOpenid(String code) {
