@@ -60,6 +60,8 @@ public class WorkFlowService {
 
     /** 需推送粤政易文本卡片的 i8 业务类型（anbi.Bizid） */
     private static final Set<String> YZY_PUSH_BIZ_IDS = new HashSet<>(Arrays.asList(
+            "LINZHI_DHJL",
+            "LINZHI_YZSY",
             "WM3DOCDISPATCH",
             "WM3DOCRECEIPT"));
 
@@ -187,7 +189,7 @@ public class WorkFlowService {
     }
 
     /**
-     * 是否推送粤政易文本卡片：anbi.Bizid 为 WM3DOCDISPATCH / WM3DOCRECEIPT。
+     * 是否推送粤政易文本卡片：anbi.Bizid 在 YZY_PUSH_BIZ_IDS 中（大小写不敏感）。
      */
     private boolean shouldPushYzyTextCard(Map<String, Object> workFlow) {
         if (!yzyProperties.isEnabled() || !yzyMessageService.isConfigured()) {
